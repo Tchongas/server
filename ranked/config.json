@@ -1,0 +1,28 @@
+{
+  "season": "s1",
+  "rankedModes": ["time_trial"],
+  "startingElo": 1000,
+  "eloFloor": 0,
+  "scaleDivisor": 400,
+  "lobbyScaleMode": "normalized",
+  "kFactors": {
+    "provisionalGames": 10,
+    "provisionalK": 48,
+    "standardK": 28,
+    "highEloThreshold": 1800,
+    "highEloK": 20
+  },
+  "minFirstPlaceGain": 1,
+  "maxDeltaPerMatch": 60,
+  "tieThresholdMs": 0,
+  "maxRemainingSecondsCap": 3600,
+  "leaderboard": {
+    "cacheLimit": 200,
+    "defaultPageLimit": 50,
+    "maxPageLimit": 100
+  },
+  "history": {
+    "defaultLimit": 15,
+    "maxLimit": 50
+  }
+}

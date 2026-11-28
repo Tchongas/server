@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import { SeedProvider } from "./seeds/seedProvider.js";
 import { ProfileStore } from "./profiles/profileStore.js";
+import { RankedService } from "./ranked/rankedService.js";
+import { createRankedHttpHandler } from "./ranked/rankedHttp.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -130,6 +132,7 @@ const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || "0.0.0.0";
 const SEEDS_DIR = process.env.SEEDS_DIR || "./data/seeds";
 const PROFILES_DB = process.env.PROFILES_DB || "./data/profiles.db";
+const RANKED_DB = process.env.RANKED_DB || "./data/ranked.db";
 const RELEASES_DIR = resolve(process.env.RELEASES_DIR || resolve(__dirname, "./releases"));
 const SERVER_VERSION = "0.2.0";
 
@@ -186,9 +189,12 @@ const seedProvider = new SeedProvider(SEEDS_DIR);
 seedProvider.init();
 const profileStore = new ProfileStore(PROFILES_DB);
 profileStore.init();
+const rankedService = new RankedService({ dbPath: RANKED_DB });
+rankedService.init();
 process.on("SIGHUP", () => {
-  console.log("[seeds] SIGHUP received — reloading SQLite seed packs & release info...");
+  console.log("[seeds] SIGHUP received — reloading SQLite seed packs, ranked config & release info...");
   seedProvider.reload();
+  rankedService.reloadConfig();
   releaseInfo = loadReleaseInfo();
 });
 const MAX_PAYLOAD_BYTES = 8 * 1024;
@@ -469,7 +475,8 @@ function startMatch(mode, playerSessions, roomCode = null, seedChanged = false) 
     players: playerSessions,
     loaded: new Set(),
     seedVotes: new Set(),
-    results: new Map(), // uuid -> { name, time, score, status, forfeited }
+    remainingByUuid: new Map(), // uuid -> { remainingMs, updatedAt } for Time Trial forfeit scoring
+    results: new Map(), // uuid -> { uuid, name, time, score, status, forfeited }
     statsSubmitted: new Set(),
     startedAt: 0,
     finished: false,
@@ -530,14 +537,27 @@ function maybeCompleteMatch(match) {
   if (match.finished || match.results.size < match.players.length) return;
 
   const standings = Array.from(match.results.values()).sort((a, b) => {
+    // Time Trial: longest effective time wins (forfeit = survived + remaining, does NOT auto-lose)
+    if (match.lastStanding) return rankedService.compareTimeTrialResults(a, b);
     if (a.forfeited !== b.forfeited) return a.forfeited ? 1 : -1;
     // Score modes (e.g. craft_random_item): highest crafted item count wins
     if (match.scoreMode) return b.score - a.score;
-    // Time Trial: longest survival time wins; race modes: fastest time wins
-    return match.lastStanding ? b.time - a.time : a.time - b.time;
+    // Race modes: fastest time wins
+    return a.time - b.time;
   });
 
-  const winner = standings.length > 0 && !standings[0].forfeited ? standings[0] : null;
+  let winner = null;
+  if (match.lastStanding) {
+    const tieThreshold = rankedService.getConfig().tieThresholdMs || 0;
+    const isTiedForFirst = standings.length >= 2
+      && Math.abs((standings[0].time || 0) - (standings[1].time || 0)) <= tieThreshold;
+    if (standings.length > 0 && !isTiedForFirst) {
+      winner = standings[0];
+    }
+  } else if (standings.length > 0 && !standings[0].forfeited) {
+    winner = standings[0];
+  }
+
   if (winner) {
     winner.status = "Winner";
   }
@@ -545,7 +565,7 @@ function maybeCompleteMatch(match) {
   finishMatch(
     match,
     winner ? winner.name : null,
-    standings.map(({ name, time, score, status }) => ({ name, time, score, status })),
+    standings.map(({ uuid, name, time, score, status }) => ({ uuid, name, time, score, status })),
     winner ? winner.time : 0
   );
 }
@@ -558,15 +578,41 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
   const finishTime = winnerTime || (match.startedAt > 0 ? Math.max(0, Date.now() - match.startedAt) : 0);
   const modeCfg = MODE_FLAGS.get(match.mode) || { xp: DEFAULT_XP_CFG };
 
+  let rankedOutcome = null;
+  if (rankedService.isRankedMatch(match)) {
+    try {
+      rankedOutcome = rankedService.processMatchFinish(match);
+    } catch (err) {
+      console.error(`[ranked] failed to process Elo for match ${match.id}:`, err);
+    }
+  }
+
+  const wireStandings = standings.map(({ uuid, name, time, score, status }) => {
+    const entry = { name, time, score, status };
+    const eloRes = rankedOutcome && uuid ? rankedOutcome.resultsByUuid.get(uuid) : null;
+    if (eloRes) {
+      entry.elo = eloRes.ratingAfter;
+      entry.eloDelta = eloRes.delta;
+    }
+    return entry;
+  });
+
   for (const s of match.players) {
     s.matchId = null;
+    const eloRes = rankedOutcome ? rankedOutcome.resultsByUuid.get(s.uuid) : null;
+    const rankedSummary = rankedOutcome ? rankedOutcome.summaryByUuid.get(s.uuid) : null;
+    if (rankedSummary) {
+      s.ranked = rankedSummary;
+    }
     send(s.ws, {
       type: "match_result",
       matchId: match.id,
       winner: winnerName,
       finishTime,
-      eloDelta: 0,
-      standings,
+      eloDelta: eloRes ? eloRes.delta : 0,
+      elo: eloRes ? eloRes.ratingAfter : (s.ranked?.elo ?? 0),
+      ranked: Boolean(rankedOutcome),
+      standings: wireStandings,
     });
 
     // Award performance-scaled multiplayer XP if the player finished (not forfeited)
@@ -590,6 +636,8 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
           unlocks: profile.unlocks,
           xp: profile.xp,
           level: profile.level,
+          elo: s.ranked?.elo ?? rankedService.getConfig().startingElo,
+          ranked: s.ranked || null,
           newlyUnlocked,
         });
       }
@@ -611,7 +659,9 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
   console.log(`[match] ${match.id} finished — winner=${winnerName ?? "DRAW"} (${finishTime}ms)`);
 }
 
-// HTTP server (health check, public read-only profile API, + WS upgrade)
+// HTTP server (health check, public read-only profile & ranked APIs, + WS upgrade)
+const handleRankedHttp = createRankedHttpHandler(rankedService, { allowHttpRequest, getClientIp });
+
 const httpServer = createServer((req, res) => {
   const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const pathname = parsedUrl.pathname;
@@ -623,6 +673,7 @@ const httpServer = createServer((req, res) => {
       rooms: roomsByCode.size,
       matches: matchesById.size,
       profiles: profileStore.getCount(),
+      ranked: rankedService.getStats(),
       seeds: seedProvider.getStats(),
     }));
     return;
@@ -726,6 +777,10 @@ const httpServer = createServer((req, res) => {
     return;
   }
 
+  if (handleRankedHttp(req, res, parsedUrl)) {
+    return;
+  }
+
   res.writeHead(404);
   res.end();
 });
@@ -807,6 +862,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
       const profile = profileStore.ensureProfile(verified.uuid, verified.name);
+      const ranked = rankedService.getPlayerSummary(verified.uuid, verified.name, "time_trial");
       // Invalidate any previous session for this UUID to prevent duplicate logins / self-matchmaking
       const prevSession = sessionsByUuid.get(verified.uuid);
       if (prevSession) {
@@ -827,6 +883,7 @@ wss.on("connection", (ws, req) => {
         unlocks: profile.unlocks,
         xp: profile.xp,
         level: profile.level,
+        ranked,
         lastSpXpAt: 0,
         lastSeenAt: Date.now(),
         resumeToken,
@@ -846,9 +903,11 @@ wss.on("connection", (ws, req) => {
         unlocks: session.unlocks,
         xp: session.xp,
         level: session.level,
+        elo: ranked.elo,
+        ranked,
       });
       sendModeCounts(ws);
-      console.log(`[auth] ${session.name} logged in`);
+      console.log(`[auth] ${session.name} logged in (elo=${ranked.elo})`);
       return;
     }
 
@@ -866,6 +925,7 @@ wss.on("connection", (ws, req) => {
       }
       existing.ws = ws;
       existing.lastSeenAt = Date.now();
+      existing.ranked = rankedService.getPlayerSummary(existing.uuid, existing.name, "time_trial");
       session = existing;
       send(ws, {
         type: "login_ok",
@@ -877,6 +937,8 @@ wss.on("connection", (ws, req) => {
         unlocks: session.unlocks || {},
         xp: session.xp || 0,
         level: session.level || 0,
+        elo: session.ranked.elo,
+        ranked: session.ranked,
       });
       sendModeCounts(ws);
       return;
@@ -1162,6 +1224,9 @@ wss.on("connection", (ws, req) => {
       if (!match || !match.players.includes(session) || match.finished) return;
       const splitType = String(msg.splitType || "").replace(/[\r\n\u0000-\u001F\u007F]/g, "").slice(0, 64);
       if (!splitType) return;
+      if (match.lastStanding && splitType.startsWith("tt_rem:")) {
+        rankedService.recordRemainingTime(match, session.uuid, splitType);
+      }
       for (const s of match.players) {
         if (s !== session) {
           send(s.ws, {
@@ -1182,16 +1247,13 @@ wss.on("connection", (ws, req) => {
       if (match.results.has(session.uuid)) return;
       // Reject finishes before the synchronized countdown has actually started the match
       if (match.startedAt <= 0 || Date.now() < match.startedAt) return;
-      const rtaMs = Math.max(0, Date.now() - match.startedAt);
-      const rawIgt = Number(msg.finishTime);
-      // Use player's IGT (clamped to [0, rtaMs + 2000] so it cannot exceed real elapsed time)
-      const elapsed = Number.isFinite(rawIgt) && rawIgt >= 0
-        ? Math.min(Math.floor(rawIgt), rtaMs + 2000)
-        : rtaMs;
+      // Multiplayer is strictly server-authoritative RTA (prevents pause/IGT abuse)
+      const elapsed = Math.max(0, Date.now() - match.startedAt);
 
       const rawScore = Number.isFinite(Number(msg.score)) ? Math.floor(Number(msg.score)) : 0;
       const score = match.scoreMode ? Math.max(0, Math.min(500, rawScore)) : -1;
       match.results.set(session.uuid, {
+        uuid: session.uuid,
         name: session.name,
         time: elapsed,
         score,
@@ -1214,10 +1276,14 @@ wss.on("connection", (ws, req) => {
       if (!match || !match.players.includes(session) || match.finished) return;
       if (match.results.has(session.uuid)) return;
       const elapsed = match.startedAt > 0 ? Math.max(0, Date.now() - match.startedAt) : 0;
+      const finalTime = match.lastStanding
+        ? rankedService.computeForfeitTime(match, session.uuid)
+        : elapsed;
 
       match.results.set(session.uuid, {
+        uuid: session.uuid,
         name: session.name,
-        time: elapsed,
+        time: finalTime,
         status: "Forfeit",
         forfeited: true,
       });
@@ -1275,9 +1341,13 @@ wss.on("connection", (ws, req) => {
       const match = matchesById.get(session.matchId);
       if (match && !match.finished && !match.results.has(session.uuid)) {
         const elapsed = match.startedAt > 0 ? Math.max(0, Date.now() - match.startedAt) : 0;
+        const finalTime = match.lastStanding
+          ? rankedService.computeForfeitTime(match, session.uuid)
+          : elapsed;
         match.results.set(session.uuid, {
+          uuid: session.uuid,
           name: session.name,
-          time: elapsed,
+          time: finalTime,
           status: "Disconnected",
           forfeited: true,
         });

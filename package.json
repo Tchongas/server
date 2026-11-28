@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node index.js",
+    "test": "node --test ranked/*.test.js",
     "build-seeds": "node seeds/build-all.js"
   },
   "dependencies": {
