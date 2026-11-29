@@ -10,19 +10,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * Add new keys here (e.g. "badge", "banner") without any DB schema migration.
  */
 const ALLOWED_COSMETIC_KEYS = {
-  title: 40,
   cardBg: 32,
   country: 8,
 };
 
-const FALLBACK_UNLOCK_RULES = {
-  title: {
-    "Fisherman":    { stat: "fish_caught", target: 50 },
-    "Pillager":     { stat: "kill_villager", target: 50 },
-    "Pest Control": { event: "pest_control" },
-    "Pro Choker":   { event: "pro_choker" },
-  },
-};
+const FALLBACK_UNLOCK_RULES = {};
 
 function loadCosmeticsRules() {
   const candidates = [
@@ -36,7 +28,7 @@ function loadCosmeticsRules() {
     try {
       const cfg = JSON.parse(readFileSync(filePath, "utf8"));
       const rules = {};
-      const validIds = { title: new Set(), cardBg: new Set(["default"]) };
+      const validIds = { cardBg: new Set(["default"]) };
       const statKeys = new Set(["fish_caught", "kill_villager", "kill_endermite", "kill_silverfish"]);
 
       const addEntries = (category, list) => {
@@ -65,7 +57,6 @@ function loadCosmeticsRules() {
         }
       };
 
-      addEntries("title", cfg.titles);
       addEntries("cardBg", cfg.cardBackgrounds);
       console.log(`[profiles] loaded cosmetics config from ${filePath}`);
       return { rules, validIds, statKeys };
@@ -77,7 +68,6 @@ function loadCosmeticsRules() {
   return {
     rules: FALLBACK_UNLOCK_RULES,
     validIds: {
-      title: new Set(Object.keys(FALLBACK_UNLOCK_RULES.title)),
       cardBg: null, // Do not reject new client cardBg IDs if server cosmetics.json is absent
     },
     statKeys: new Set(["fish_caught", "kill_villager", "kill_endermite", "kill_silverfish"]),

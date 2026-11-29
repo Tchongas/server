@@ -1334,9 +1334,19 @@ wss.on("connection", (ws, req) => {
       if (passed) {
         match.finished = true;
         matchesById.delete(match.id);
-        broadcastMatchNotice(match, "Seed change vote passed! Generating a new seed...");
-        console.log(`[match] ${match.id} seed_change passed (${votes}/${needed}); restarting with new seed`);
-        startMatch(match.mode, match.players, match.roomCode, true);
+        broadcastMatchNotice(match, "Seed change vote passed! Changing seed in 3 seconds...");
+        console.log(`[match] ${match.id} seed_change passed (${votes}/${needed}); restarting with new seed in 3s`);
+        setTimeout(() => {
+          const alivePlayers = match.players.filter((p) => p.ws && p.ws.readyState === p.ws.OPEN);
+          if (alivePlayers.length >= 2) {
+            startMatch(match.mode, alivePlayers, match.roomCode, true);
+          } else {
+            for (const p of alivePlayers) {
+              p.matchId = null;
+              sendError(p.ws, "match_cancelled", "Not enough players remained for seed change.");
+            }
+          }
+        }, 3000);
       }
     }
   });
