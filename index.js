@@ -416,7 +416,11 @@ function broadcastRoom(room) {
     players: room.players.map((p) => ({
       name: p.name,
       ready: p.ready,
-      cosmetics: { ...(p.session.cosmetics || {}), level: p.session.level || 0 },
+      cosmetics: {
+        ...(p.session.cosmetics || {}),
+        level: p.session.level || 0,
+        elo: p.session.ranked && p.session.ranked.gamesPlayed > 0 ? p.session.ranked.elo : -1,
+      },
     })),
   };
   for (const p of room.players) {
@@ -494,7 +498,11 @@ function startMatch(mode, playerSessions, roomCode = null, seedChanged = false) 
     const opponents = opponentSessions.map((o) => o.name);
     const opponentProfiles = {};
     for (const o of opponentSessions) {
-      opponentProfiles[o.name] = { ...(o.cosmetics || {}), level: o.level || 0 };
+      opponentProfiles[o.name] = {
+        ...(o.cosmetics || {}),
+        level: o.level || 0,
+        elo: o.ranked && o.ranked.gamesPlayed > 0 ? o.ranked.elo : -1,
+      };
     }
     send(s.ws, {
       type: "match_assigned",
