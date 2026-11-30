@@ -1236,7 +1236,7 @@ wss.on("connection", (ws, req) => {
     if (type === "split") {
       const match = matchesById.get(msg.matchId);
       if (!match || !match.players.includes(session) || match.finished) return;
-      const splitType = String(msg.splitType || "").replace(/[\r\n\u0000-\u001F\u007F]/g, "").slice(0, 64);
+      const splitType = String(msg.splitType || "").replace(/[\r\n\u0000-\u001F\u007F]/g, "").slice(0, 128);
       if (!splitType) return;
       if (match.lastStanding && splitType.startsWith("tt_rem:")) {
         rankedService.recordRemainingTime(match, session.uuid, splitType);
