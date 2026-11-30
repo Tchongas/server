@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { DEFAULT_RANKED_CONFIG } from "./configLoader.js";
-import { calculateMultiplayerElo } from "./eloCalculator.js";
+import {
+  calculateMultiplayerElo,
+  inferPlacementEloFromTimeMs,
+  computePlacementElo,
+} from "./eloCalculator.js";
 import {
   recordRemainingSplit,
   computeForfeitFinalTimeMs,
@@ -11,12 +15,13 @@ import {
 import { RankedService } from "./rankedService.js";
 
 test("2-player equal Elo uses provisional and standard K-factors accurately", () => {
+  const binaryCfg = { ...DEFAULT_RANKED_CONFIG, marginWeight: 0 };
   const provisional = calculateMultiplayerElo(
     [
-      { uuid: "a", name: "Alice", finalTimeMs: 300_000, elo: 1000, gamesPlayed: 0 },
-      { uuid: "b", name: "Bob", finalTimeMs: 240_000, elo: 1000, gamesPlayed: 0 },
+      { uuid: "a", name: "Alice", finalTimeMs: 300_000, elo: 1000, gamesPlayed: 3 },
+      { uuid: "b", name: "Bob", finalTimeMs: 240_000, elo: 1000, gamesPlayed: 3 },
     ],
-    DEFAULT_RANKED_CONFIG
+    binaryCfg
   );
   assert.equal(provisional[0].uuid, "a");
   assert.equal(provisional[0].delta, 24);
@@ -31,7 +36,7 @@ test("2-player equal Elo uses provisional and standard K-factors accurately", ()
       { uuid: "a", name: "Alice", finalTimeMs: 300_000, elo: 1000, gamesPlayed: 15 },
       { uuid: "b", name: "Bob", finalTimeMs: 240_000, elo: 1000, gamesPlayed: 15 },
     ],
-    DEFAULT_RANKED_CONFIG
+    binaryCfg
   );
   assert.equal(standard[0].delta, 14);
   assert.equal(standard[1].delta, -14);
@@ -46,7 +51,7 @@ test("6-player normalized pairwise Elo keeps swings bounded like 2-player matche
     gamesPlayed: 20,
   }));
 
-  const res = calculateMultiplayerElo(players, DEFAULT_RANKED_CONFIG);
+  const res = calculateMultiplayerElo(players, { ...DEFAULT_RANKED_CONFIG, marginWeight: 0 });
   assert.equal(res[0].placement, 1);
   assert.equal(res[0].delta, 14);   // beat 5/5 => actual 1.0, expected 0.5 => 28 * 0.5
   assert.equal(res[5].placement, 6);
@@ -79,18 +84,49 @@ test("exact ties assign shared placement and 0.5 pairwise draw score", () => {
   assert.ok(res[2].delta < 0);
 });
 
-test("no-SBMM extreme rating gap gives sole winner minFirstPlaceGain and respects floor", () => {
-  const res = calculateMultiplayerElo(
+test("margin-of-victory blend rewards close underdogs and prevents farming on extreme mismatches", () => {
+  // 2000 vs 1000, 1m win: 1000 gains +6, 2000 loses -4
+  const closeMismatch = calculateMultiplayerElo(
     [
-      { uuid: "pro", name: "Pro", finalTimeMs: 400_000, elo: 2400, gamesPlayed: 50 },
-      { uuid: "newbie", name: "Newbie", finalTimeMs: 100_000, elo: 5, gamesPlayed: 50 },
+      { uuid: "pro", name: "Pro", finalTimeMs: 900_000, elo: 2000, gamesPlayed: 50 },
+      { uuid: "mid", name: "Mid", finalTimeMs: 840_000, elo: 1000, gamesPlayed: 50 },
     ],
     DEFAULT_RANKED_CONFIG
   );
-  assert.equal(res[0].delta, 1); // minFirstPlaceGain
-  assert.equal(res[0].ratingAfter, 2401);
-  assert.ok(res[1].ratingAfter >= DEFAULT_RANKED_CONFIG.eloFloor);
-  assert.equal(res[1].ratingBefore + res[1].delta, res[1].ratingAfter);
+  assert.equal(closeMismatch[0].delta, -4);
+  assert.equal(closeMismatch[1].delta, 6);
+
+  // 2000 vs 1000, 6m stomp: 0 / 0
+  const stompMismatch = calculateMultiplayerElo(
+    [
+      { uuid: "pro", name: "Pro", finalTimeMs: 960_000, elo: 2000, gamesPlayed: 50 },
+      { uuid: "mid", name: "Mid", finalTimeMs: 600_000, elo: 1000, gamesPlayed: 50 },
+    ],
+    DEFAULT_RANKED_CONFIG
+  );
+  assert.equal(stompMismatch[0].delta, 0);
+  assert.equal(stompMismatch[1].delta, 0);
+
+  // 1000 vs 1000, 1m win: +8 / -8; 5m win: +13 / -13
+  const equalClose = calculateMultiplayerElo(
+    [
+      { uuid: "a", name: "A", finalTimeMs: 660_000, elo: 1000, gamesPlayed: 20 },
+      { uuid: "b", name: "B", finalTimeMs: 600_000, elo: 1000, gamesPlayed: 20 },
+    ],
+    DEFAULT_RANKED_CONFIG
+  );
+  assert.equal(equalClose[0].delta, 8);
+  assert.equal(equalClose[1].delta, -8);
+
+  const equalBig = calculateMultiplayerElo(
+    [
+      { uuid: "a", name: "A", finalTimeMs: 900_000, elo: 1000, gamesPlayed: 20 },
+      { uuid: "b", name: "B", finalTimeMs: 600_000, elo: 1000, gamesPlayed: 20 },
+    ],
+    DEFAULT_RANKED_CONFIG
+  );
+  assert.equal(equalBig[0].delta, 13);
+  assert.equal(equalBig[1].delta, -13);
 });
 
 test("Time Trial forfeit time = survived + remaining, and does not auto-lose", () => {
@@ -123,28 +159,41 @@ test("RankedService enforces public time_trial eligibility, persists in SQLite, 
   assert.equal(service.isRankedMatch({ roomCode: "ABCD", mode: "time_trial", players: [p1, p2] }), false);
   // Non-ranked mode should NOT be ranked
   assert.equal(service.isRankedMatch({ roomCode: null, mode: "craft_random_item", players: [p1, p2] }), false);
-  // Public time_trial IS ranked
-  const match = {
-    id: "m-1",
+  // Run 3 placement matches + 1 post-placement match so players appear on the leaderboard
+  const makeMatch = (id, t1, t2, t3) => ({
+    id,
     roomCode: null,
     mode: "time_trial",
     seedChanged: false,
     startedAt: 1000,
     players: [p1, p2, p3],
     results: new Map([
-      ["u1", { uuid: "u1", name: "Alice", time: 480_000, forfeited: true }],
-      ["u2", { uuid: "u2", name: "Bob", time: 360_000, forfeited: true }],
-      ["u3", { uuid: "u3", name: "Carol", time: 240_000, forfeited: true }],
+      ["u1", { uuid: "u1", name: "Alice", time: t1, forfeited: true }],
+      ["u2", { uuid: "u2", name: "Bob", time: t2, forfeited: true }],
+      ["u3", { uuid: "u3", name: "Carol", time: t3, forfeited: true }],
     ]),
-  };
-  assert.equal(service.isRankedMatch(match), true);
+  });
 
-  const outcome = service.processMatchFinish(match);
-  assert.ok(outcome);
-  assert.equal(outcome.resultsByUuid.get("u1").placement, 1);
-  assert.ok(outcome.resultsByUuid.get("u1").delta > 0);
-  assert.equal(outcome.resultsByUuid.get("u2").delta, 0);
-  assert.ok(outcome.resultsByUuid.get("u3").delta < 0);
+  const m1 = makeMatch("m-1", 900_000, 600_000, 300_000);
+  assert.equal(service.isRankedMatch(m1), true);
+
+  const o1 = service.processMatchFinish(m1);
+  assert.ok(o1);
+  assert.equal(o1.resultsByUuid.get("u1").placed, false);
+  assert.equal(o1.resultsByUuid.get("u1").placementsPlayed, 1);
+  assert.equal(service.getLeaderboard({ mode: "time_trial", limit: 10 }).totalPlayers, 0);
+
+  service.processMatchFinish(makeMatch("m-2", 900_000, 600_000, 300_000));
+  const o3 = service.processMatchFinish(makeMatch("m-3", 900_000, 600_000, 300_000));
+  assert.equal(o3.resultsByUuid.get("u1").placed, true);
+  assert.equal(o3.resultsByUuid.get("u1").ratingAfter, 1300); // 15m -> 1300
+  assert.equal(o3.resultsByUuid.get("u2").ratingAfter, 900);  // 10m -> 900
+  assert.equal(o3.resultsByUuid.get("u3").ratingAfter, 500);  // 5m  -> 500
+
+  // 4th match uses normal pairwise Elo
+  const o4 = service.processMatchFinish(makeMatch("m-4", 900_000, 600_000, 300_000));
+  assert.ok(o4.resultsByUuid.get("u1").delta > 0);
+  assert.ok(o4.resultsByUuid.get("u3").delta < 0);
 
   const board = service.getLeaderboard({ mode: "time_trial", limit: 10 });
   assert.equal(board.totalPlayers, 3);
@@ -155,10 +204,10 @@ test("RankedService enforces public time_trial eligibility, persists in SQLite, 
   const profile = service.getPlayerProfileByIdentifier("alice", { mode: "time_trial", historyLimit: 5 });
   assert.ok(profile);
   assert.equal(profile.rank, 1);
-  assert.equal(profile.wins, 1);
-  assert.equal(profile.forfeits, 1);
-  assert.equal(profile.history.length, 1);
-  assert.equal(profile.history[0].matchId, "m-1");
+  assert.equal(profile.wins, 4);
+  assert.equal(profile.forfeits, 4);
+  assert.equal(profile.history.length, 4);
+  assert.equal(profile.placed, true);
 
   const savedMatch = service.getMatch("m-1");
   assert.ok(savedMatch);
@@ -166,6 +215,42 @@ test("RankedService enforces public time_trial eligibility, persists in SQLite, 
   assert.equal(savedMatch.winnerName, "Alice");
 
   service.close();
+});
+
+test("Placement curve maps time anchors, uses best 2 of 3, and treats unranked opponents as 900 Elo", () => {
+  // Exact anchors & bounds
+  assert.equal(inferPlacementEloFromTimeMs(2 * 60_000, DEFAULT_RANKED_CONFIG), 500);
+  assert.equal(inferPlacementEloFromTimeMs(5 * 60_000, DEFAULT_RANKED_CONFIG), 500);
+  assert.equal(inferPlacementEloFromTimeMs(10 * 60_000, DEFAULT_RANKED_CONFIG), 900);
+  assert.equal(inferPlacementEloFromTimeMs(12 * 60_000, DEFAULT_RANKED_CONFIG), 1050);
+  assert.equal(inferPlacementEloFromTimeMs(15 * 60_000, DEFAULT_RANKED_CONFIG), 1300);
+  assert.equal(inferPlacementEloFromTimeMs(19 * 60_000, DEFAULT_RANKED_CONFIG), 1500);
+  assert.equal(inferPlacementEloFromTimeMs(25 * 60_000, DEFAULT_RANKED_CONFIG), 1500);
+
+  // Midpoint interpolation: 7.5m is halfway between 5m (500) and 10m (900) => 700
+  assert.equal(inferPlacementEloFromTimeMs(7.5 * 60_000, DEFAULT_RANKED_CONFIG), 700);
+
+  // Best 2 of 3 drops a bad run (1m, 15m, 15m => avg 15m => 1300)
+  assert.equal(
+    computePlacementElo([60_000, 15 * 60_000, 15 * 60_000], DEFAULT_RANKED_CONFIG),
+    1300
+  );
+
+  // Ranked player (900 Elo, 15 games => K=28) beats an unranked player (treated as 900 Elo) by 2m:
+  const mixed = calculateMultiplayerElo(
+    [
+      { uuid: "ranked", name: "Vet", finalTimeMs: 720_000, elo: 900, gamesPlayed: 15 },
+      { uuid: "newbie", name: "New", finalTimeMs: 600_000, elo: 1000, gamesPlayed: 0 },
+    ],
+    DEFAULT_RANKED_CONFIG
+  );
+  const vet = mixed.find((r) => r.uuid === "ranked");
+  const newbie = mixed.find((r) => r.uuid === "newbie");
+  assert.equal(vet.delta, 10);
+  assert.equal(vet.ratingAfter, 910);
+  assert.equal(newbie.placed, false);
+  assert.equal(newbie.delta, 0);
+  assert.equal(newbie.placementsPlayed, 1);
 });
 
 test("Weak-hardware benchmark: 500 6-player matches process quickly in single transactions", () => {

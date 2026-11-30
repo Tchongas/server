@@ -419,7 +419,7 @@ function broadcastRoom(room) {
       cosmetics: {
         ...(p.session.cosmetics || {}),
         level: p.session.level || 0,
-        elo: p.session.ranked && p.session.ranked.gamesPlayed > 0 ? p.session.ranked.elo : -1,
+        elo: p.session.ranked && p.session.ranked.placed ? p.session.ranked.elo : -1,
       },
     })),
   };
@@ -501,7 +501,7 @@ function startMatch(mode, playerSessions, roomCode = null, seedChanged = false) 
       opponentProfiles[o.name] = {
         ...(o.cosmetics || {}),
         level: o.level || 0,
-        elo: o.ranked && o.ranked.gamesPlayed > 0 ? o.ranked.elo : -1,
+        elo: o.ranked && o.ranked.placed ? o.ranked.elo : -1,
       };
     }
     send(s.ws, {
@@ -599,8 +599,11 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
     const entry = { name, time, score, status };
     const eloRes = rankedOutcome && uuid ? rankedOutcome.resultsByUuid.get(uuid) : null;
     if (eloRes) {
-      entry.elo = eloRes.ratingAfter;
+      entry.elo = eloRes.placed ? eloRes.ratingAfter : -1;
       entry.eloDelta = eloRes.delta;
+      entry.placementsPlayed = eloRes.placementsPlayed;
+      entry.placementsRequired = eloRes.placementsRequired;
+      entry.placementComplete = Boolean(eloRes.placementMatch && eloRes.placed);
     }
     return entry;
   });
@@ -618,7 +621,10 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
       winner: winnerName,
       finishTime,
       eloDelta: eloRes ? eloRes.delta : 0,
-      elo: eloRes ? eloRes.ratingAfter : (s.ranked?.elo ?? 0),
+      elo: eloRes ? (eloRes.placed ? eloRes.ratingAfter : -1) : (s.ranked?.placed ? s.ranked.elo : -1),
+      placementsPlayed: eloRes ? eloRes.placementsPlayed : (s.ranked?.placementsPlayed ?? 0),
+      placementsRequired: eloRes ? eloRes.placementsRequired : (s.ranked?.placementsRequired ?? 3),
+      placementComplete: Boolean(eloRes && eloRes.placementMatch && eloRes.placed),
       ranked: Boolean(rankedOutcome),
       standings: wireStandings,
     });

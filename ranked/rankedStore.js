@@ -139,25 +139,34 @@ export class RankedStore {
     this.stmtTopLeaderboard = this.db.prepare(`
       SELECT uuid, name, elo, peak_elo, games_played, wins, losses, draws, forfeits, best_time_ms, updated_at
       FROM ranked_ratings
-      WHERE season = ? AND mode = ? AND games_played > 0
+      WHERE season = ? AND mode = ? AND games_played >= ?
       ORDER BY elo DESC, wins DESC, games_played DESC, uuid ASC
       LIMIT ?
     `);
 
     this.stmtCountRankedPlayers = this.db.prepare(`
       SELECT COUNT(*) AS cnt FROM ranked_ratings
-      WHERE season = ? AND mode = ? AND games_played > 0
+      WHERE season = ? AND mode = ? AND games_played >= ?
     `);
 
     this.stmtCountHigherRank = this.db.prepare(`
       SELECT COUNT(*) AS cnt FROM ranked_ratings
-      WHERE season = ? AND mode = ? AND games_played > 0
+      WHERE season = ? AND mode = ? AND games_played >= ?
         AND (
           elo > ?
           OR (elo = ? AND wins > ?)
           OR (elo = ? AND wins = ? AND games_played > ?)
           OR (elo = ? AND wins = ? AND games_played = ? AND uuid < ?)
         )
+    `);
+
+    this.stmtPlayerPlacementTimes = this.db.prepare(`
+      SELECT p.final_time_ms
+      FROM ranked_match_players p
+      INNER JOIN ranked_matches m ON m.match_id = p.match_id
+      WHERE p.uuid = ? AND m.season = ? AND m.mode = ?
+      ORDER BY m.finished_at ASC
+      LIMIT ?
     `);
 
     this.stmtPlayerHistory = this.db.prepare(`
@@ -276,6 +285,7 @@ export class RankedStore {
     winnerName = null,
     playerResults = [],
     startingElo = 1000,
+    placementsRequired = 3,
   }) {
     const updatedMap = new Map();
     const now = finishedAt || Date.now();
@@ -301,7 +311,9 @@ export class RankedStore {
         const nextLosses = prev.losses + (r.outcome === "loss" ? 1 : 0);
         const nextDraws = prev.draws + (r.outcome === "draw" ? 1 : 0);
         const nextForfeits = prev.forfeits + (r.forfeited ? 1 : 0);
-        const nextPeak = Math.max(prev.gamesPlayed > 0 ? prev.peakElo : r.ratingBefore, r.ratingAfter);
+        const nextPeak = prev.gamesPlayed >= placementsRequired
+          ? Math.max(prev.peakElo, r.ratingAfter)
+          : r.ratingAfter;
         const nextBestTime = Math.max(prev.bestTimeMs, r.finalTimeMs || 0);
 
         this.stmtUpsertRating.run(
@@ -366,20 +378,24 @@ export class RankedStore {
     for (const [uuid, nextRow] of updatedMap) {
       this._setCache(season, mode, uuid, nextRow);
     }
-    this.leaderboardCache.delete(`${season}:${mode}`);
+    const lbPrefix = `${season}:${mode}:`;
+    for (const key of this.leaderboardCache.keys()) {
+      if (key.startsWith(lbPrefix)) this.leaderboardCache.delete(key);
+    }
 
     return updatedMap;
   }
 
-  _getOrBuildLeaderboard(season, mode, cacheLimit = 200) {
-    const key = `${season}:${mode}`;
+  _getOrBuildLeaderboard(season, mode, cacheLimit = 200, minGames = 1) {
+    const safeMinGames = Math.max(1, Math.floor(minGames));
+    const key = `${season}:${mode}:${safeMinGames}`;
     const existing = this.leaderboardCache.get(key);
     if (existing && existing.cacheLimit >= cacheLimit) {
       return existing;
     }
 
-    const rows = this.stmtTopLeaderboard.all(season, mode, cacheLimit);
-    const totalRow = this.stmtCountRankedPlayers.get(season, mode);
+    const rows = this.stmtTopLeaderboard.all(season, mode, safeMinGames, cacheLimit);
+    const totalRow = this.stmtCountRankedPlayers.get(season, mode, safeMinGames);
     const totalPlayers = totalRow ? Number(totalRow.cnt) : rows.length;
     const rankByUuid = new Map();
     const entries = rows.map((row, idx) => {
@@ -414,11 +430,11 @@ export class RankedStore {
     return snapshot;
   }
 
-  getLeaderboard(season, mode, { limit = 50, offset = 0, cacheLimit = 200 } = {}) {
+  getLeaderboard(season, mode, { limit = 50, offset = 0, cacheLimit = 200, minGames = 1 } = {}) {
     const safeOffset = Math.max(0, Math.floor(offset));
     const safeLimit = Math.max(1, Math.floor(limit));
     const needed = Math.max(cacheLimit, safeOffset + safeLimit);
-    const snap = this._getOrBuildLeaderboard(season, mode, needed);
+    const snap = this._getOrBuildLeaderboard(season, mode, needed, minGames);
     return {
       season,
       mode,
@@ -430,15 +446,17 @@ export class RankedStore {
     };
   }
 
-  getPlayerRank(season, mode, ratingRow, cacheLimit = 200) {
-    if (!ratingRow || ratingRow.gamesPlayed <= 0) return null;
-    const snap = this._getOrBuildLeaderboard(season, mode, cacheLimit);
+  getPlayerRank(season, mode, ratingRow, cacheLimit = 200, minGames = 1) {
+    const safeMinGames = Math.max(1, Math.floor(minGames));
+    if (!ratingRow || ratingRow.gamesPlayed < safeMinGames) return null;
+    const snap = this._getOrBuildLeaderboard(season, mode, cacheLimit, safeMinGames);
     const cachedRank = snap.rankByUuid.get(ratingRow.uuid);
     if (cachedRank !== undefined) return cachedRank;
 
     const higher = this.stmtCountHigherRank.get(
       season,
       mode,
+      safeMinGames,
       ratingRow.elo,
       ratingRow.elo,
       ratingRow.wins,
@@ -451,6 +469,11 @@ export class RankedStore {
       ratingRow.uuid
     );
     return (higher ? Number(higher.cnt) : 0) + 1;
+  }
+
+  getPlayerPlacementTimes(season, mode, uuid, limit = 3) {
+    const rows = this.stmtPlayerPlacementTimes.all(uuid, season, mode, Math.max(1, Math.floor(limit)));
+    return rows.map((row) => Math.max(0, Number(row.final_time_ms) || 0));
   }
 
   getPlayerHistory(season, mode, uuid, limit = 15) {

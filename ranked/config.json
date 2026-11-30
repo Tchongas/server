@@ -5,6 +5,20 @@
   "eloFloor": 0,
   "scaleDivisor": 400,
   "lobbyScaleMode": "normalized",
+  "placements": {
+    "matchesRequired": 3,
+    "bestOfCount": 2,
+    "unrankedElo": 900,
+    "minElo": 500,
+    "maxElo": 1500,
+    "timeAnchors": [
+      { "minutes": 5, "elo": 500 },
+      { "minutes": 10, "elo": 900 },
+      { "minutes": 12, "elo": 1050 },
+      { "minutes": 15, "elo": 1300 },
+      { "minutes": 19, "elo": 1500 }
+    ]
+  },
   "kFactors": {
     "provisionalGames": 10,
     "provisionalK": 48,
@@ -12,7 +26,9 @@
     "highEloThreshold": 1800,
     "highEloK": 20
   },
-  "minFirstPlaceGain": 1,
+  "minFirstPlaceGain": 0,
+  "marginWeight": 0.6,
+  "marginScaleMinutes": 1.75,
   "maxDeltaPerMatch": 60,
   "tieThresholdMs": 0,
   "maxRemainingSecondsCap": 3600,

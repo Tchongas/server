@@ -61,9 +61,20 @@ export class RankedService {
     return compareTimeTrialResults(a, b);
   }
 
+  _getPlacementsRequired() {
+    return Math.max(0, Math.floor(this.config.placements?.matchesRequired ?? 3));
+  }
+
+  _getUnrankedElo() {
+    return this.config.placements?.unrankedElo ?? 900;
+  }
+
   _buildSummary(row, includeRank = true) {
-    const rank = includeRank && row.gamesPlayed > 0
-      ? this.store.getPlayerRank(row.season, row.mode, row, this.config.leaderboard.cacheLimit)
+    const placementsRequired = this._getPlacementsRequired();
+    const placed = row.gamesPlayed >= placementsRequired;
+    const minGames = Math.max(1, placementsRequired);
+    const rank = includeRank && placed
+      ? this.store.getPlayerRank(row.season, row.mode, row, this.config.leaderboard.cacheLimit, minGames)
       : null;
     return {
       season: row.season,
@@ -78,11 +89,14 @@ export class RankedService {
       forfeits: row.forfeits,
       bestTimeMs: row.bestTimeMs,
       provisional: row.gamesPlayed < this.config.kFactors.provisionalGames,
+      placed,
+      placementsPlayed: Math.min(row.gamesPlayed, placementsRequired),
+      placementsRequired,
     };
   }
 
   getPlayerSummary(uuid, name = "", mode = "time_trial", season = this.config.season) {
-    const row = this.store.getRating(season, mode, uuid, this.config.startingElo, name);
+    const row = this.store.getRating(season, mode, uuid, this._getUnrankedElo(), name);
     return this._buildSummary(row, true);
   }
 
@@ -104,6 +118,7 @@ export class RankedService {
       limit: limit || this.config.leaderboard.defaultPageLimit,
       offset,
       cacheLimit: this.config.leaderboard.cacheLimit,
+      minGames: Math.max(1, this._getPlacementsRequired()),
     });
   }
 
@@ -133,9 +148,14 @@ export class RankedService {
 
     const season = this.config.season;
     const mode = match.mode;
+    const placementsRequired = this._getPlacementsRequired();
+    const unrankedElo = this._getUnrankedElo();
     const participants = match.players.map((session) => {
       const res = match.results.get(session.uuid);
-      const rating = this.store.getRating(season, mode, session.uuid, this.config.startingElo, session.name);
+      const rating = this.store.getRating(season, mode, session.uuid, unrankedElo, session.name);
+      const placementTimesMs = rating.gamesPlayed > 0 && rating.gamesPlayed < placementsRequired
+        ? this.store.getPlayerPlacementTimes(season, mode, session.uuid, placementsRequired)
+        : [];
       return {
         uuid: session.uuid,
         name: session.name,
@@ -143,6 +163,7 @@ export class RankedService {
         forfeited: Boolean(res?.forfeited),
         elo: rating.elo,
         gamesPlayed: rating.gamesPlayed,
+        placementTimesMs,
       };
     });
 
@@ -159,7 +180,8 @@ export class RankedService {
       winnerUuid: soleWinner ? soleWinner.uuid : null,
       winnerName: soleWinner ? soleWinner.name : null,
       playerResults: eloResults,
-      startingElo: this.config.startingElo,
+      startingElo: unrankedElo,
+      placementsRequired,
     });
 
     const resultsByUuid = new Map();

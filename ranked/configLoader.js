@@ -13,6 +13,20 @@ export const DEFAULT_RANKED_CONFIG = Object.freeze({
   // "normalized" => 1 / (N - 1) so 2..6 player lobbies have consistent rating swings
   // "sqrt"       => 1 / sqrt(N - 1) so larger lobbies carry slightly higher stakes
   lobbyScaleMode: "normalized",
+  placements: {
+    matchesRequired: 3,
+    bestOfCount: 2,
+    unrankedElo: 900,
+    minElo: 500,
+    maxElo: 1500,
+    timeAnchors: [
+      { minutes: 5, elo: 500 },
+      { minutes: 10, elo: 900 },
+      { minutes: 12, elo: 1050 },
+      { minutes: 15, elo: 1300 },
+      { minutes: 19, elo: 1500 },
+    ],
+  },
   kFactors: {
     provisionalGames: 10,
     provisionalK: 48,
@@ -20,7 +34,9 @@ export const DEFAULT_RANKED_CONFIG = Object.freeze({
     highEloThreshold: 1800,
     highEloK: 20,
   },
-  minFirstPlaceGain: 1,
+  minFirstPlaceGain: 0,
+  marginWeight: 0.6,
+  marginScaleMinutes: 1.75,
   maxDeltaPerMatch: 60,
   tieThresholdMs: 0,
   maxRemainingSecondsCap: 3600,
@@ -58,8 +74,22 @@ export function sanitizeRankedConfig(raw) {
   const lobbyScaleMode = src.lobbyScaleMode === "sqrt" ? "sqrt" : "normalized";
 
   const kf = src.kFactors && typeof src.kFactors === "object" ? src.kFactors : {};
+  const pl = src.placements && typeof src.placements === "object" ? src.placements : {};
   const lb = src.leaderboard && typeof src.leaderboard === "object" ? src.leaderboard : {};
   const hist = src.history && typeof src.history === "object" ? src.history : {};
+
+  const matchesRequired = finiteInt(pl.matchesRequired, DEFAULT_RANKED_CONFIG.placements.matchesRequired, 0, 20);
+  const bestOfCount = Math.max(1, Math.min(Math.max(1, matchesRequired), finiteInt(pl.bestOfCount, DEFAULT_RANKED_CONFIG.placements.bestOfCount, 1, 20)));
+  const plMinElo = finiteInt(pl.minElo, DEFAULT_RANKED_CONFIG.placements.minElo, 0, 10000);
+  const plMaxElo = Math.max(plMinElo, finiteInt(pl.maxElo, DEFAULT_RANKED_CONFIG.placements.maxElo, 0, 10000));
+  const rawAnchors = Array.isArray(pl.timeAnchors) ? pl.timeAnchors : DEFAULT_RANKED_CONFIG.placements.timeAnchors;
+  const parsedAnchors = rawAnchors
+    .filter((a) => a && Number.isFinite(Number(a.minutes)) && Number.isFinite(Number(a.elo)))
+    .map((a) => ({ minutes: Math.max(0, Number(a.minutes)), elo: Math.round(Number(a.elo)) }))
+    .sort((a, b) => a.minutes - b.minutes);
+  const timeAnchors = parsedAnchors.length >= 2
+    ? parsedAnchors
+    : DEFAULT_RANKED_CONFIG.placements.timeAnchors.map((a) => ({ ...a }));
 
   const defaultPageLimit = finiteInt(lb.defaultPageLimit, DEFAULT_RANKED_CONFIG.leaderboard.defaultPageLimit, 1, 200);
   const maxPageLimit = Math.max(defaultPageLimit, finiteInt(lb.maxPageLimit, DEFAULT_RANKED_CONFIG.leaderboard.maxPageLimit, 1, 500));
@@ -75,6 +105,14 @@ export function sanitizeRankedConfig(raw) {
     eloFloor: finiteInt(src.eloFloor, DEFAULT_RANKED_CONFIG.eloFloor, 0, 5000),
     scaleDivisor: finiteNumber(src.scaleDivisor, DEFAULT_RANKED_CONFIG.scaleDivisor, 50, 2000),
     lobbyScaleMode,
+    placements: {
+      matchesRequired,
+      bestOfCount,
+      unrankedElo: finiteInt(pl.unrankedElo, DEFAULT_RANKED_CONFIG.placements.unrankedElo, 0, 10000),
+      minElo: plMinElo,
+      maxElo: plMaxElo,
+      timeAnchors,
+    },
     kFactors: {
       provisionalGames: finiteInt(kf.provisionalGames, DEFAULT_RANKED_CONFIG.kFactors.provisionalGames, 0, 100),
       provisionalK: finiteNumber(kf.provisionalK, DEFAULT_RANKED_CONFIG.kFactors.provisionalK, 1, 200),
@@ -83,6 +121,8 @@ export function sanitizeRankedConfig(raw) {
       highEloK: finiteNumber(kf.highEloK, DEFAULT_RANKED_CONFIG.kFactors.highEloK, 1, 200),
     },
     minFirstPlaceGain: finiteInt(src.minFirstPlaceGain, DEFAULT_RANKED_CONFIG.minFirstPlaceGain, 0, 50),
+    marginWeight: finiteNumber(src.marginWeight, DEFAULT_RANKED_CONFIG.marginWeight, 0, 1),
+    marginScaleMinutes: finiteNumber(src.marginScaleMinutes, DEFAULT_RANKED_CONFIG.marginScaleMinutes, 0.1, 60),
     maxDeltaPerMatch: finiteInt(src.maxDeltaPerMatch, DEFAULT_RANKED_CONFIG.maxDeltaPerMatch, 1, 500),
     tieThresholdMs: finiteInt(src.tieThresholdMs, DEFAULT_RANKED_CONFIG.tieThresholdMs, 0, 60000),
     maxRemainingSecondsCap: finiteInt(src.maxRemainingSecondsCap, DEFAULT_RANKED_CONFIG.maxRemainingSecondsCap, 0, 86400),
