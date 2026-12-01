@@ -196,7 +196,38 @@ process.on("SIGHUP", () => {
   seedProvider.reload();
   rankedService.reloadConfig();
   releaseInfo = loadReleaseInfo();
+  if (releaseInfo && releaseInfo.version) {
+    let kicked = 0;
+    for (const s of sessionsByUuid.values()) {
+      if (!s.matchId && isSessionOutdated(s)) {
+        kickOutdatedSession(s);
+        kicked++;
+      }
+    }
+    if (kicked > 0) {
+      console.log(`[update] Disconnected ${kicked} outdated idle session(s) for v${releaseInfo.version}`);
+    }
+  }
 });
+
+function isSessionOutdated(session) {
+  return Boolean(releaseInfo && releaseInfo.version && session && session.modVersion !== releaseInfo.version);
+}
+
+function kickOutdatedSession(session) {
+  if (!session || !session.ws || session.ws.readyState !== session.ws.OPEN) return;
+  leaveQueue(session);
+  leaveRoom(session);
+  send(session.ws, {
+    type: "hello",
+    serverVersion: SERVER_VERSION,
+    latestModVersion: releaseInfo ? releaseInfo.version : "",
+    updateDownloadPath: releaseInfo ? releaseInfo.downloadPath : "",
+    updateSha256: releaseInfo ? releaseInfo.sha256 : "",
+  });
+  sendError(session.ws, "outdated_client", `Update required: v${releaseInfo.version}`);
+  session.ws.close(4001, "outdated_client");
+}
 const MAX_PAYLOAD_BYTES = 8 * 1024;
 const RATE_LIMIT_WINDOW_MS = 1000;
 const RATE_LIMIT_MAX_MSGS = 30;
@@ -204,9 +235,9 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_WS_PER_IP = 5;
 const HTTP_RATE_WINDOW_MS = 60 * 1000;
 const COUNTDOWN_SECONDS = 5;
-const LOBBY_WAIT_MS = 15000;
+const LOBBY_WAIT_MS = 20000;
 const LOBBY_LOCK_REMAINING_MS = 6000;
-const LOBBY_FULL_WAIT_MS = 3000;
+const LOBBY_FULL_WAIT_MS = 6000;
 const MIN_MATCH_PLAYERS = 2;
 const MAX_MATCH_PLAYERS = 6;
 const MAX_ROOM_PLAYERS = 8;
@@ -892,6 +923,7 @@ wss.on("connection", (ws, req) => {
         ws,
         name: verified.name,
         uuid: verified.uuid,
+        modVersion: typeof msg.modVersion === "string" ? msg.modVersion.trim() : "",
         cosmetics: profile.cosmetics,
         stats: profile.stats,
         unlocks: profile.unlocks,
@@ -938,6 +970,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
       existing.ws = ws;
+      existing.modVersion = typeof msg.modVersion === "string" ? msg.modVersion.trim() : existing.modVersion;
       existing.lastSeenAt = Date.now();
       existing.ranked = rankedService.getPlayerSummary(existing.uuid, existing.name, "time_trial");
       session = existing;
@@ -1046,6 +1079,10 @@ wss.on("connection", (ws, req) => {
 
     // --- Matchmaking Queue (Open Public Lobbies: min 2, max 6, auto-start countdown) ---
     if (type === "queue_join") {
+      if (isSessionOutdated(session)) {
+        kickOutdatedSession(session);
+        return;
+      }
       const mode = typeof msg.mode === "string" && msg.mode.trim() ? msg.mode.trim() : "time_trial";
       if (!MODE_FLAGS.has(mode)) {
         sendError(ws, "invalid_mode", "Unknown gamemode.");
@@ -1080,6 +1117,11 @@ wss.on("connection", (ws, req) => {
     }
 
     if (type === "queue_leave") {
+      const curRoom = session.roomCode ? roomsByCode.get(session.roomCode) : null;
+      if (curRoom && curRoom.publicLobby && curRoom.countdownEndsAt > 0
+          && curRoom.countdownEndsAt - Date.now() <= LOBBY_LOCK_REMAINING_MS) {
+        return;
+      }
       leaveQueue(session, true);
       leaveRoom(session);
       return;
@@ -1087,6 +1129,10 @@ wss.on("connection", (ws, req) => {
 
     // --- Rooms ---
     if (type === "room_create") {
+      if (isSessionOutdated(session)) {
+        kickOutdatedSession(session);
+        return;
+      }
       leaveRoom(session);
       const mode = typeof msg.mode === "string" && msg.mode.trim() ? msg.mode.trim() : "time_trial";
       if (!MODE_FLAGS.has(mode)) {
@@ -1108,6 +1154,10 @@ wss.on("connection", (ws, req) => {
     }
 
     if (type === "room_join") {
+      if (isSessionOutdated(session)) {
+        kickOutdatedSession(session);
+        return;
+      }
       const code = typeof msg.code === "string" ? msg.code.trim().toUpperCase() : "";
       const room = roomsByCode.get(code);
       if (!room) {
@@ -1131,6 +1181,11 @@ wss.on("connection", (ws, req) => {
     }
 
     if (type === "room_leave") {
+      const curRoom = session.roomCode ? roomsByCode.get(session.roomCode) : null;
+      if (curRoom && curRoom.publicLobby && curRoom.countdownEndsAt > 0
+          && curRoom.countdownEndsAt - Date.now() <= LOBBY_LOCK_REMAINING_MS) {
+        return;
+      }
       leaveRoom(session);
       return;
     }
@@ -1185,6 +1240,10 @@ wss.on("connection", (ws, req) => {
     }
 
     if (type === "room_ready") {
+      if (isSessionOutdated(session)) {
+        kickOutdatedSession(session);
+        return;
+      }
       if (!session.roomCode) return;
       const room = roomsByCode.get(session.roomCode);
       if (!room || room.owner !== session.name) return;
