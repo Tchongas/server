@@ -93,6 +93,12 @@ function loadModeFlags() {
       seedTypes: {},
       xp: { ...DEFAULT_XP_CFG, scaling: "SCORE", base: 30, perUnit: 15, unitStep: 1 },
     }],
+    ["only_strongholds", {
+      lastStanding: false,
+      scoreMode: true,
+      seedTypes: {},
+      xp: { ...DEFAULT_XP_CFG, scaling: "SCORE", base: 10, perUnit: 15, unitStep: 1, winBonus: 20 },
+    }],
   ]);
   const candidates = [
     process.env.MODES_CONFIG,
@@ -234,7 +240,7 @@ const RATE_LIMIT_MAX_MSGS = 30;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_WS_PER_IP = 5;
 const HTTP_RATE_WINDOW_MS = 60 * 1000;
-const COUNTDOWN_SECONDS = 5;
+const COUNTDOWN_SECONDS = 10;
 const LOBBY_WAIT_MS = 20000;
 const LOBBY_LOCK_REMAINING_MS = 6000;
 const LOBBY_FULL_WAIT_MS = 6000;
