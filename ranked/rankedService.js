@@ -61,7 +61,8 @@ export class RankedService {
     return compareTimeTrialResults(a, b);
   }
 
-  _getPlacementsRequired() {
+  _getPlacementsRequired(mode = "time_trial") {
+    if (mode !== "time_trial") return 0;
     return Math.max(0, Math.floor(this.config.placements?.matchesRequired ?? 3));
   }
 
@@ -70,8 +71,8 @@ export class RankedService {
   }
 
   _buildSummary(row, includeRank = true) {
-    const placementsRequired = this._getPlacementsRequired();
-    const placed = row.gamesPlayed >= placementsRequired;
+    const placementsRequired = this._getPlacementsRequired(row.mode);
+    const placed = placementsRequired > 0 ? row.gamesPlayed >= placementsRequired : row.gamesPlayed >= 1;
     const minGames = Math.max(1, placementsRequired);
     const rank = includeRank && placed
       ? this.store.getPlayerRank(row.season, row.mode, row, this.config.leaderboard.cacheLimit, minGames)
@@ -148,18 +149,22 @@ export class RankedService {
 
     const season = this.config.season;
     const mode = match.mode;
-    const placementsRequired = this._getPlacementsRequired();
+    const placementsRequired = this._getPlacementsRequired(mode);
     const unrankedElo = this._getUnrankedElo();
+    const defaultElo = placementsRequired > 0 ? unrankedElo : (this.config.startingElo ?? 1000);
     const participants = match.players.map((session) => {
       const res = match.results.get(session.uuid);
-      const rating = this.store.getRating(season, mode, session.uuid, unrankedElo, session.name);
+      const rating = this.store.getRating(season, mode, session.uuid, defaultElo, session.name);
       const placementTimesMs = rating.gamesPlayed > 0 && rating.gamesPlayed < placementsRequired
         ? this.store.getPlayerPlacementTimes(season, mode, session.uuid, placementsRequired)
         : [];
+      const metric = match.scoreMode
+        ? (res ? Math.max(0, Math.round(Number(res.score) || 0)) : 0)
+        : (res ? Math.max(0, Math.round(Number(res.time) || 0)) : 0);
       return {
         uuid: session.uuid,
         name: session.name,
-        finalTimeMs: res ? Math.max(0, Math.round(Number(res.time) || 0)) : 0,
+        finalTimeMs: metric,
         forfeited: Boolean(res?.forfeited),
         elo: rating.elo,
         gamesPlayed: rating.gamesPlayed,
@@ -167,7 +172,10 @@ export class RankedService {
       };
     });
 
-    const eloResults = calculateMultiplayerElo(participants, this.config);
+    const calcConfig = placementsRequired === 0
+      ? { ...this.config, placements: { ...(this.config.placements || {}), matchesRequired: 0 } }
+      : this.config;
+    const eloResults = calculateMultiplayerElo(participants, calcConfig);
     const soleWinner = eloResults.find((r) => r.outcome === "win") || null;
 
     const updatedRows = this.store.recordMatch({

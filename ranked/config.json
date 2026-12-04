@@ -1,6 +1,6 @@
 {
   "season": "s1",
-  "rankedModes": ["time_trial"],
+  "rankedModes": ["time_trial", "only_strongholds"],
   "startingElo": 1000,
   "eloFloor": 0,
   "scaleDivisor": 400,
