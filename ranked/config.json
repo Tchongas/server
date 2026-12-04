@@ -21,15 +21,15 @@
   },
   "kFactors": {
     "provisionalGames": 10,
-    "provisionalK": 48,
-    "standardK": 28,
-    "highEloThreshold": 1800,
-    "highEloK": 20
+    "provisionalK": 40,
+    "standardK": 24,
+    "highEloThreshold": 1600,
+    "highEloK": 16
   },
-  "minFirstPlaceGain": 0,
-  "marginWeight": 0.6,
+  "minFirstPlaceGain": 1,
+  "marginWeight": 0,
   "marginScaleMinutes": 1.75,
-  "maxDeltaPerMatch": 60,
+  "maxDeltaPerMatch": 35,
   "tieThresholdMs": 0,
   "maxRemainingSecondsCap": 3600,
   "leaderboard": {

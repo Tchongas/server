@@ -353,16 +353,32 @@ setInterval(() => {
 let countsBroadcastTimer = null;
 let lastCountsJson = "";
 
+function isPlayerConnected(p) {
+  return Boolean(p && p.session && p.session.ws && p.session.ws.readyState === 1);
+}
+
 function computeModeCounts() {
   const counts = {};
   for (const room of roomsByCode.values()) {
     if (room.publicLobby && room.players.length > 0) {
-      counts[room.mode] = (counts[room.mode] || 0) + room.players.length;
+      let alive = 0;
+      for (const p of room.players) {
+        if (isPlayerConnected(p)) alive++;
+      }
+      if (alive > 0) {
+        counts[room.mode] = (counts[room.mode] || 0) + alive;
+      }
     }
   }
   for (const match of matchesById.values()) {
-    if (!match.finished) {
-      counts[match.mode] = (counts[match.mode] || 0) + match.players.length;
+    if (!match.finished && !match.roomCode) {
+      let alive = 0;
+      for (const p of match.players) {
+        if (isPlayerConnected(p)) alive++;
+      }
+      if (alive > 0) {
+        counts[match.mode] = (counts[match.mode] || 0) + alive;
+      }
     }
   }
   return counts;
@@ -873,6 +889,17 @@ wss.on("connection", (ws, req) => {
   ws.on("message", async (raw) => {
     // Simple per-socket rate limiter
     const now = Date.now();
+    if (session) {
+      session.lastActivityAt = now;
+      if (session.roomCode) {
+        const activeRoom = roomsByCode.get(session.roomCode);
+        if (activeRoom) activeRoom.lastActivityAt = now;
+      }
+      if (session.matchId) {
+        const activeMatch = matchesById.get(session.matchId);
+        if (activeMatch) activeMatch.lastActivityAt = now;
+      }
+    }
     if (now - rateWindowStart >= RATE_LIMIT_WINDOW_MS) {
       rateWindowStart = now;
       rateCount = 0;
@@ -1447,8 +1474,12 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-// 30s WebSocket heartbeat to terminate dead/half-open sockets
+// 30s WebSocket heartbeat + 5-minute idle room / stale match reaper
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 setInterval(() => {
+  const now = Date.now();
+  let countsChanged = false;
+
   for (const client of wss.clients) {
     if (client.isAlive === false) {
       client.terminate();
@@ -1456,6 +1487,76 @@ setInterval(() => {
     }
     client.isAlive = false;
     client.ping();
+  }
+
+  // Reap empty, orphaned, or idle rooms (no activity for 5+ minutes) and disconnect their idle players
+  for (const [code, room] of roomsByCode.entries()) {
+    if (!room.lastActivityAt) room.lastActivityAt = room.createdAt || now;
+    const beforeLen = room.players.length;
+    room.players = room.players.filter((p) => isPlayerConnected(p));
+    if (room.players.length !== beforeLen) {
+      countsChanged = true;
+    }
+    if (room.players.length === 0) {
+      roomsByCode.delete(code);
+      countsChanged = true;
+      continue;
+    }
+    if (now - room.lastActivityAt >= IDLE_TIMEOUT_MS) {
+      console.log(`[reaper] Closing idle room ${code} (${room.players.length} players, inactive ${Math.round((now - room.lastActivityAt) / 1000)}s)`);
+      const members = [...room.players];
+      roomsByCode.delete(code);
+      countsChanged = true;
+      for (const p of members) {
+        const s = p.session;
+        if (s) {
+          s.roomCode = null;
+          s.queuedMode = null;
+          if (s.ws && s.ws.readyState === 1) {
+            send(s.ws, { type: "error", message: "Disconnected due to 5 minutes of room inactivity." });
+            s.ws.close(4000, "Idle timeout");
+          }
+        }
+      }
+    }
+  }
+
+  // Reap finished, orphaned (0 connected players), or stale/AFK matches (no activity for 5+ minutes)
+  for (const [matchId, match] of matchesById.entries()) {
+    if (!match.lastActivityAt) match.lastActivityAt = match.startedAt || match.createdAt || now;
+    if (match.finished) {
+      matchesById.delete(matchId);
+      countsChanged = true;
+      continue;
+    }
+    const aliveCount = match.players.filter((p) => isPlayerConnected(p)).length;
+    if (aliveCount === 0) {
+      console.log(`[reaper] Removing orphaned match ${matchId} (0 connected players)`);
+      match.finished = true;
+      matchesById.delete(matchId);
+      countsChanged = true;
+      continue;
+    }
+    if (now - match.lastActivityAt >= IDLE_TIMEOUT_MS) {
+      console.log(`[reaper] Closing stale match ${matchId} (mode=${match.mode}, inactive ${Math.round((now - match.lastActivityAt) / 1000)}s)`);
+      match.finished = true;
+      matchesById.delete(matchId);
+      countsChanged = true;
+      for (const p of match.players) {
+        const s = p.session;
+        if (s) {
+          if (s.matchId === matchId) s.matchId = null;
+          if (s.ws && s.ws.readyState === 1) {
+            send(s.ws, { type: "error", message: "Match closed due to inactivity." });
+            s.ws.close(4000, "Idle timeout");
+          }
+        }
+      }
+    }
+  }
+
+  if (countsChanged) {
+    scheduleModeCountsBroadcast();
   }
 }, 30000).unref();
 
