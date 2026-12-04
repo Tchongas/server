@@ -467,15 +467,18 @@ function broadcastRoom(room) {
     owner: room.owner,
     publicLobby: Boolean(room.publicLobby),
     countdownEndsAt: room.countdownEndsAt || 0,
-    players: room.players.map((p) => ({
-      name: p.name,
-      ready: p.ready,
-      cosmetics: {
-        ...(p.session.cosmetics || {}),
-        level: p.session.level || 0,
-        elo: p.session.ranked && p.session.ranked.placed ? p.session.ranked.elo : -1,
-      },
-    })),
+    players: room.players.map((p) => {
+      const modeRanked = rankedService.getPlayerSummary(p.session.uuid, p.session.name, room.mode);
+      return {
+        name: p.name,
+        ready: p.ready,
+        cosmetics: {
+          ...(p.session.cosmetics || {}),
+          level: p.session.level || 0,
+          elo: modeRanked && modeRanked.placed ? modeRanked.elo : -1,
+        },
+      };
+    }),
   };
   for (const p of room.players) {
     send(p.session.ws, payload);
