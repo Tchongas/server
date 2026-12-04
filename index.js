@@ -354,7 +354,8 @@ let countsBroadcastTimer = null;
 let lastCountsJson = "";
 
 function isPlayerConnected(p) {
-  return Boolean(p && p.session && p.session.ws && p.session.ws.readyState === 1);
+  const s = p && p.session ? p.session : p;
+  return Boolean(s && s.ws && s.ws.readyState === 1);
 }
 
 function computeModeCounts() {
@@ -1543,7 +1544,7 @@ setInterval(() => {
       matchesById.delete(matchId);
       countsChanged = true;
       for (const p of match.players) {
-        const s = p.session;
+        const s = p && p.session ? p.session : p;
         if (s) {
           if (s.matchId === matchId) s.matchId = null;
           if (s.ws && s.ws.readyState === 1) {
