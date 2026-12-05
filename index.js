@@ -675,6 +675,7 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
     send(s.ws, {
       type: "match_result",
       matchId: match.id,
+      mode: match.mode,
       winner: winnerName,
       finishTime,
       eloDelta: eloRes ? eloRes.delta : 0,
