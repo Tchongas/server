@@ -120,7 +120,11 @@ function loadModeFlags() {
             ? Math.floor(Number(m.minXpSeconds)) : 60;
           const xp = parseXpConfig(m.xp, fallbackMin);
           const seedTypes = parseSeedTypes(m.seedTypes);
-          flags.set(id, { lastStanding, scoreMode, seedTypes, xp });
+          const startCountdownSeconds = Number.isFinite(Number(m.startCountdownSeconds)) && Number(m.startCountdownSeconds) >= 0
+            ? Math.floor(Number(m.startCountdownSeconds))
+            : null;
+          const singleplayerOnly = Boolean(m.singleplayerOnly);
+          flags.set(id, { lastStanding, scoreMode, seedTypes, xp, startCountdownSeconds, singleplayerOnly });
         }
         console.log(`[modes] loaded ${flags.size} mode definitions from ${filePath}`);
       }
@@ -1135,8 +1139,8 @@ wss.on("connection", (ws, req) => {
         return;
       }
       const mode = typeof msg.mode === "string" && msg.mode.trim() ? msg.mode.trim() : "time_trial";
-      if (!MODE_FLAGS.has(mode)) {
-        sendError(ws, "invalid_mode", "Unknown gamemode.");
+      if (!MODE_FLAGS.has(mode) || MODE_FLAGS.get(mode).singleplayerOnly) {
+        sendError(ws, "invalid_mode", "Gamemode is not available for multiplayer.");
         return;
       }
       leaveRoom(session);
@@ -1186,8 +1190,8 @@ wss.on("connection", (ws, req) => {
       }
       leaveRoom(session);
       const mode = typeof msg.mode === "string" && msg.mode.trim() ? msg.mode.trim() : "time_trial";
-      if (!MODE_FLAGS.has(mode)) {
-        sendError(ws, "invalid_mode", "Unknown gamemode.");
+      if (!MODE_FLAGS.has(mode) || MODE_FLAGS.get(mode).singleplayerOnly) {
+        sendError(ws, "invalid_mode", "Gamemode is not available for multiplayer.");
         return;
       }
       const code = generateRoomCode();
@@ -1264,7 +1268,7 @@ wss.on("connection", (ws, req) => {
       const room = roomsByCode.get(session.roomCode);
       if (!room || room.owner !== session.name) return;
       const mode = typeof msg.mode === "string" && msg.mode.trim() ? msg.mode.trim() : null;
-      if (!mode || !MODE_FLAGS.has(mode)) return;
+      if (!mode || !MODE_FLAGS.has(mode) || MODE_FLAGS.get(mode).singleplayerOnly) return;
       room.mode = mode;
       for (const p of room.players) {
         p.ready = false;
@@ -1310,15 +1314,19 @@ wss.on("connection", (ws, req) => {
       if (!match || !match.players.includes(session) || match.startedAt !== 0) return;
       match.loaded.add(session.uuid);
       if (match.loaded.size >= match.players.length) {
-        match.startedAt = Date.now() + COUNTDOWN_SECONDS * 1000;
+        const modeFlags = MODE_FLAGS.get(match.mode);
+        const countdownSeconds = modeFlags && typeof modeFlags.startCountdownSeconds === "number"
+          ? modeFlags.startCountdownSeconds
+          : COUNTDOWN_SECONDS;
+        match.startedAt = Date.now() + countdownSeconds * 1000;
         for (const s of match.players) {
           send(s.ws, {
             type: "match_start",
             matchId: match.id,
-            countdownSeconds: COUNTDOWN_SECONDS,
+            countdownSeconds,
           });
         }
-        console.log(`[match] ${match.id} all players loaded — starting ${COUNTDOWN_SECONDS}s countdown`);
+        console.log(`[match] ${match.id} all players loaded — starting ${countdownSeconds}s countdown`);
       }
       return;
     }
