@@ -537,6 +537,7 @@ function startMatch(mode, playerSessions, roomCode = null, seedChanged = false) 
     loaded: new Set(),
     seedVotes: new Set(),
     remainingByUuid: new Map(), // uuid -> { remainingMs, updatedAt } for Time Trial forfeit scoring
+    scoreByUuid: new Map(), // uuid -> last reported score for score-mode forfeit/disconnect
     results: new Map(), // uuid -> { uuid, name, time, score, status, forfeited }
     statsSubmitted: new Set(),
     startedAt: 0,
@@ -604,9 +605,14 @@ function maybeCompleteMatch(match) {
   const standings = Array.from(match.results.values()).sort((a, b) => {
     // Time Trial: longest effective time wins (forfeit = survived + remaining, does NOT auto-lose)
     if (match.lastStanding) return rankedService.compareTimeTrialResults(a, b);
+    // Score modes (e.g. only_strongholds, craft_random_item): highest score wins even if forfeited
+    if (match.scoreMode) {
+      const diff = (b.score || 0) - (a.score || 0);
+      if (diff !== 0) return diff;
+      if (a.forfeited !== b.forfeited) return a.forfeited ? 1 : -1;
+      return a.time - b.time;
+    }
     if (a.forfeited !== b.forfeited) return a.forfeited ? 1 : -1;
-    // Score modes (e.g. craft_random_item): highest crafted item count wins
-    if (match.scoreMode) return b.score - a.score;
     // Race modes: fastest time wins
     return a.time - b.time;
   });
@@ -617,6 +623,13 @@ function maybeCompleteMatch(match) {
     const isTiedForFirst = standings.length >= 2
       && Math.abs((standings[0].time || 0) - (standings[1].time || 0)) <= tieThreshold;
     if (standings.length > 0 && !isTiedForFirst) {
+      winner = standings[0];
+    }
+  } else if (match.scoreMode) {
+    const isTiedForFirst = standings.length >= 2
+      && (standings[0].score || 0) === (standings[1].score || 0)
+      && standings[0].forfeited === standings[1].forfeited;
+    if (standings.length > 0 && !isTiedForFirst && ((standings[0].score || 0) > 0 || !standings[0].forfeited)) {
       winner = standings[0];
     }
   } else if (standings.length > 0 && !standings[0].forfeited) {
@@ -1337,6 +1350,11 @@ wss.on("connection", (ws, req) => {
       if (!splitType) return;
       if (match.lastStanding && splitType.startsWith("tt_rem:")) {
         rankedService.recordRemainingTime(match, session.uuid, splitType);
+      } else if (match.scoreMode && splitType.startsWith("cr_score:")) {
+        const parsed = parseInt(splitType.slice("cr_score:".length), 10);
+        if (Number.isFinite(parsed)) {
+          match.scoreByUuid.set(session.uuid, Math.max(0, Math.min(500, parsed)));
+        }
       }
       for (const s of match.players) {
         if (s !== session) {
@@ -1390,11 +1408,16 @@ wss.on("connection", (ws, req) => {
       const finalTime = match.lastStanding
         ? rankedService.computeForfeitTime(match, session.uuid)
         : elapsed;
+      const rawScore = Number.isFinite(Number(msg.score)) && Number(msg.score) >= 0
+        ? Math.floor(Number(msg.score))
+        : (match.scoreByUuid.get(session.uuid) || 0);
+      const score = match.scoreMode ? Math.max(0, Math.min(500, rawScore)) : -1;
 
       match.results.set(session.uuid, {
         uuid: session.uuid,
         name: session.name,
         time: finalTime,
+        score,
         status: "Forfeit",
         forfeited: true,
       });
@@ -1465,10 +1488,14 @@ wss.on("connection", (ws, req) => {
         const finalTime = match.lastStanding
           ? rankedService.computeForfeitTime(match, session.uuid)
           : elapsed;
+        const score = match.scoreMode
+          ? Math.max(0, Math.min(500, match.scoreByUuid.get(session.uuid) || 0))
+          : -1;
         match.results.set(session.uuid, {
           uuid: session.uuid,
           name: session.name,
           time: finalTime,
+          score,
           status: "Disconnected",
           forfeited: true,
         });
