@@ -61,13 +61,25 @@ export class RankedService {
     return compareTimeTrialResults(a, b);
   }
 
-  _getPlacementsRequired(mode = "time_trial") {
-    if (mode !== "time_trial") return 0;
-    return Math.max(0, Math.floor(this.config.placements?.matchesRequired ?? 3));
+  _getPlacementsConfig(mode = "time_trial") {
+    const byMode = this.config.placementsByMode;
+    if (byMode && byMode[mode]) {
+      return byMode[mode];
+    }
+    if (mode === "time_trial") {
+      return this.config.placements || { matchesRequired: 3 };
+    }
+    return { matchesRequired: 0 };
   }
 
-  _getUnrankedElo() {
-    return this.config.placements?.unrankedElo ?? 900;
+  _getPlacementsRequired(mode = "time_trial") {
+    const pl = this._getPlacementsConfig(mode);
+    return Math.max(0, Math.floor(pl.matchesRequired ?? 0));
+  }
+
+  _getUnrankedElo(mode = "time_trial") {
+    const pl = this._getPlacementsConfig(mode);
+    return pl.unrankedElo ?? this.config.placements?.unrankedElo ?? 900;
   }
 
   _buildSummary(row, includeRank = true) {
@@ -119,7 +131,7 @@ export class RankedService {
       limit: limit || this.config.leaderboard.defaultPageLimit,
       offset,
       cacheLimit: this.config.leaderboard.cacheLimit,
-      minGames: Math.max(1, this._getPlacementsRequired()),
+      minGames: Math.max(1, this._getPlacementsRequired(mode)),
     });
   }
 
@@ -147,10 +159,23 @@ export class RankedService {
   processMatchFinish(match) {
     if (!this.isRankedMatch(match)) return null;
 
+    // In score modes (e.g. only_strongholds), if everyone forfeited with 0 score,
+    // treat the match as void (no Elo gained/lost, no placement consumed).
+    if (match.scoreMode) {
+      const allForfeitedAtZero = match.players.every((session) => {
+        const res = match.results.get(session.uuid);
+        return res && res.forfeited && (Number(res.score) || 0) <= 0;
+      });
+      if (allForfeitedAtZero) {
+        return null;
+      }
+    }
+
     const season = this.config.season;
     const mode = match.mode;
+    const plCfg = this._getPlacementsConfig(mode);
     const placementsRequired = this._getPlacementsRequired(mode);
-    const unrankedElo = this._getUnrankedElo();
+    const unrankedElo = this._getUnrankedElo(mode);
     const defaultElo = placementsRequired > 0 ? unrankedElo : (this.config.startingElo ?? 1000);
     const participants = match.players.map((session) => {
       const res = match.results.get(session.uuid);
@@ -172,9 +197,7 @@ export class RankedService {
       };
     });
 
-    const calcConfig = placementsRequired === 0
-      ? { ...this.config, placements: { ...(this.config.placements || {}), matchesRequired: 0 } }
-      : this.config;
+    const calcConfig = { ...this.config, placements: plCfg };
     const eloResults = calculateMultiplayerElo(participants, calcConfig);
     const soleWinner = eloResults.find((r) => r.outcome === "win") || null;
 

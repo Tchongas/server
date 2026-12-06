@@ -48,25 +48,31 @@ export function inferPlacementEloFromTimeMs(avgTimeMs, cfg = DEFAULT_RANKED_CONF
   const floor = cfg.eloFloor ?? 0;
   const minElo = Math.max(floor, pl.minElo ?? 500);
   const maxElo = Math.max(minElo, pl.maxElo ?? 1500);
-  const anchors = Array.isArray(pl.timeAnchors) && pl.timeAnchors.length >= 2
-    ? pl.timeAnchors
-    : DEFAULT_RANKED_CONFIG.placements.timeAnchors;
+  const useScoreAnchors = Array.isArray(pl.scoreAnchors) && pl.scoreAnchors.length >= 2;
+  const anchors = useScoreAnchors
+    ? pl.scoreAnchors
+    : (Array.isArray(pl.timeAnchors) && pl.timeAnchors.length >= 2
+      ? pl.timeAnchors
+      : DEFAULT_RANKED_CONFIG.placements.timeAnchors);
 
-  const minutes = Math.max(0, Number(avgTimeMs) || 0) / 60000;
+  const value = useScoreAnchors
+    ? Math.max(0, Number(avgTimeMs) || 0)
+    : Math.max(0, Number(avgTimeMs) || 0) / 60000;
+  const key = useScoreAnchors ? "score" : "minutes";
 
   let rawElo;
-  if (minutes <= anchors[0].minutes) {
+  if (value <= anchors[0][key]) {
     rawElo = anchors[0].elo;
-  } else if (minutes >= anchors[anchors.length - 1].minutes) {
+  } else if (value >= anchors[anchors.length - 1][key]) {
     rawElo = anchors[anchors.length - 1].elo;
   } else {
     rawElo = anchors[0].elo;
     for (let i = 0; i < anchors.length - 1; i++) {
       const a = anchors[i];
       const b = anchors[i + 1];
-      if (minutes >= a.minutes && minutes <= b.minutes) {
-        const span = b.minutes - a.minutes;
-        const t = span > 0 ? (minutes - a.minutes) / span : 0;
+      if (value >= a[key] && value <= b[key]) {
+        const span = b[key] - a[key];
+        const t = span > 0 ? (value - a[key]) / span : 0;
         rawElo = a.elo + t * (b.elo - a.elo);
         break;
       }

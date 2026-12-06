@@ -597,8 +597,16 @@ function formatMs(ms) {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(rem).padStart(3, "0")}`;
 }
 
+function isStillInMatch(match, session) {
+  if (!match || !session) return false;
+  if (session.matchId !== match.id) return false;
+  const res = match.results.get(session.uuid);
+  return !(res && res.forfeited);
+}
+
 function broadcastMatchNotice(match, message) {
   for (const s of match.players) {
+    if (!isStillInMatch(match, s)) continue;
     send(s.ws, { type: "match_notice", matchId: match.id, message });
   }
 }
@@ -683,11 +691,19 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
   });
 
   for (const s of match.players) {
-    s.matchId = null;
+    const res = match.results.get(s.uuid);
+    const detached = Boolean(res && res.forfeited);
+    if (s.matchId === match.id) {
+      s.matchId = null;
+    }
     const eloRes = rankedOutcome ? rankedOutcome.resultsByUuid.get(s.uuid) : null;
     const rankedSummary = rankedOutcome ? rankedOutcome.summaryByUuid.get(s.uuid) : null;
     if (rankedSummary) {
       s.ranked = rankedSummary;
+    }
+    if (detached) {
+      // Player already forfeited & detached from this match — do not send match_result
+      continue;
     }
     send(s.ws, {
       type: "match_result",
@@ -705,7 +721,6 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
     });
 
     // Award performance-scaled multiplayer XP if the player finished (not forfeited)
-    const res = match.results.get(s.uuid);
     if (res && !res.forfeited) {
       const isWinner = Boolean(winnerName && s.name.toLowerCase() === winnerName.toLowerCase());
       const xpGain = computeRunXp(modeCfg.xp, {
@@ -1333,13 +1348,13 @@ wss.on("connection", (ws, req) => {
 
     if (type === "match_chat") {
       const match = matchesById.get(msg.matchId);
-      if (!match || !match.players.includes(session) || match.finished) return;
+      if (!match || !isStillInMatch(match, session) || match.finished) return;
       const text = typeof msg.message === "string"
         ? msg.message.replace(/[\r\n\u0000-\u001F\u007F]/g, " ").trim().slice(0, 256)
         : "";
       if (!text) return;
       for (const s of match.players) {
-        if (s !== session) {
+        if (s !== session && isStillInMatch(match, s)) {
           send(s.ws, {
             type: "match_chat",
             matchId: match.id,
@@ -1429,6 +1444,10 @@ wss.on("connection", (ws, req) => {
         status: "Forfeit",
         forfeited: true,
       });
+      // Immediately detach the forfeiting player from the match so they receive no further updates
+      if (session.matchId === match.id) {
+        session.matchId = null;
+      }
       broadcastMatchNotice(match, `${session.name} forfeited the match.`);
       maybeCompleteMatch(match);
     }

@@ -1,5 +1,5 @@
 {
-  "season": "s1",
+  "season": "s2",
   "rankedModes": ["time_trial", "only_strongholds"],
   "startingElo": 1000,
   "eloFloor": 0,
@@ -18,6 +18,19 @@
       { "minutes": 15, "elo": 1300 },
       { "minutes": 19, "elo": 1500 }
     ]
+  },
+  "placementsByMode": {
+    "only_strongholds": {
+      "matchesRequired": 2,
+      "bestOfCount": 1,
+      "unrankedElo": 900,
+      "minElo": 900,
+      "maxElo": 1200,
+      "scoreAnchors": [
+        { "score": 6, "elo": 900 },
+        { "score": 11, "elo": 1200 }
+      ]
+    }
   },
   "kFactors": {
     "provisionalGames": 10,
