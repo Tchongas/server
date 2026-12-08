@@ -185,6 +185,17 @@ export class ProfileStore {
 
       CREATE INDEX IF NOT EXISTS idx_profiles_name
         ON profiles (name COLLATE NOCASE);
+
+      CREATE TABLE IF NOT EXISTS high_scores (
+        uuid TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        name TEXT NOT NULL,
+        best_score INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (uuid, mode)
+      );
+      CREATE INDEX IF NOT EXISTS idx_high_scores_board
+        ON high_scores (mode, best_score DESC, updated_at ASC);
     `);
 
     // Safe migration for existing databases created before stats/unlocks/xp columns
@@ -210,6 +221,24 @@ export class ProfileStore {
         updated_at = excluded.updated_at
     `);
     this.stmtCount = this.db.prepare("SELECT COUNT(*) AS count FROM profiles");
+    this.stmtGetHighScore = this.db.prepare(
+      "SELECT best_score FROM high_scores WHERE uuid = ? AND mode = ?"
+    );
+    this.stmtUpsertHighScore = this.db.prepare(`
+      INSERT INTO high_scores (uuid, mode, name, best_score, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(uuid, mode) DO UPDATE SET
+        name = excluded.name,
+        best_score = CASE WHEN excluded.best_score > high_scores.best_score THEN excluded.best_score ELSE high_scores.best_score END,
+        updated_at = CASE WHEN excluded.best_score > high_scores.best_score THEN excluded.updated_at ELSE high_scores.updated_at END
+    `);
+    this.stmtPlayerHighScores = this.db.prepare(
+      "SELECT mode, best_score, updated_at FROM high_scores WHERE uuid = ?"
+    );
+    this.stmtTopHighScores = this.db.prepare(
+      "SELECT uuid, name, best_score, updated_at FROM high_scores WHERE mode = ? ORDER BY best_score DESC, updated_at ASC LIMIT ?"
+    );
+    this.highScoreCache = new Map();
 
     console.log(`[profiles] opened ${this.dbPath} (${this.getCount()} profiles)`);
   }
@@ -460,5 +489,52 @@ export class ProfileStore {
       updatedAt: now,
     };
     return { profile, newlyUnlocked };
+  }
+
+  recordHighScore(uuid, name, mode, score) {
+    if (!uuid || !mode || !Number.isFinite(score) || score <= 0) return false;
+    const cleanScore = Math.floor(score);
+    const existing = this.stmtGetHighScore.get(uuid, mode);
+    if (existing && existing.best_score >= cleanScore) {
+      return false;
+    }
+    this.stmtUpsertHighScore.run(uuid, mode, name || "Player", cleanScore, Date.now());
+    this.highScoreCache.delete(mode);
+    return true;
+  }
+
+  getPlayerHighScores(uuid) {
+    if (!uuid) return {};
+    const rows = this.stmtPlayerHighScores.all(uuid);
+    const out = {};
+    for (const r of rows) {
+      out[r.mode] = r.best_score;
+    }
+    return out;
+  }
+
+  getHighScoreLeaderboard(mode, limit = 50) {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit) || 50));
+    let cached = this.highScoreCache.get(mode);
+    if (!cached || cached.limit < safeLimit) {
+      const rows = this.stmtTopHighScores.all(mode, Math.max(100, safeLimit));
+      cached = {
+        limit: Math.max(100, safeLimit),
+        updatedAt: Date.now(),
+        entries: rows.map((r, i) => ({
+          rank: i + 1,
+          uuid: r.uuid,
+          name: r.name,
+          score: r.best_score,
+          updatedAt: r.updated_at,
+        })),
+      };
+      this.highScoreCache.set(mode, cached);
+    }
+    return {
+      mode,
+      updatedAt: cached.updatedAt,
+      entries: cached.entries.slice(0, safeLimit),
+    };
   }
 }

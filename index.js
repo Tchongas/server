@@ -872,12 +872,55 @@ const httpServer = createServer((req, res) => {
       res.end(JSON.stringify({ error: "profile_not_found" }));
       return;
     }
+    const rankedCfg = rankedService.getConfig();
+    const rankedModes = Array.isArray(rankedCfg.rankedModes) ? rankedCfg.rankedModes : ["time_trial", "only_strongholds"];
+    const rankedByMode = {};
+    const recentMatches = [];
+    for (const m of rankedModes) {
+      const rp = rankedService.getPlayerProfileByIdentifier(profile.uuid, { mode: m, historyLimit: 10 });
+      if (rp && rp.rating) {
+        rankedByMode[m] = rp.rating;
+        if (Array.isArray(rp.history)) {
+          for (const h of rp.history) {
+            recentMatches.push({ ...h, mode: m });
+          }
+        }
+      } else {
+        rankedByMode[m] = rankedService.getPlayerSummary(profile.uuid, profile.name, m);
+      }
+    }
+    recentMatches.sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
+    const enriched = {
+      ...profile,
+      highScores: profileStore.getPlayerHighScores(profile.uuid),
+      rankedByMode,
+      recentMatches: recentMatches.slice(0, 10),
+    };
     res.writeHead(200, {
       "content-type": "application/json",
-      "cache-control": "public, max-age=30",
+      "cache-control": "public, max-age=5",
       "access-control-allow-origin": "*",
     });
-    res.end(JSON.stringify(profile));
+    res.end(JSON.stringify(enriched));
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/highscores") {
+    if (!allowHttpRequest(getClientIp(req), "highscores", 60)) {
+      res.writeHead(429, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "rate_limited" }));
+      return;
+    }
+    const mode = (parsedUrl.searchParams.get("mode") || "overworld_surfer").trim();
+    const rawLimit = Number(parsedUrl.searchParams.get("limit"));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 50;
+    const board = profileStore.getHighScoreLeaderboard(mode, limit);
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "cache-control": "public, max-age=5",
+      "access-control-allow-origin": "*",
+    });
+    res.end(JSON.stringify(board));
     return;
   }
 
@@ -1113,6 +1156,9 @@ wss.on("connection", (ws, req) => {
       const modeId = typeof msg.mode === "string" ? msg.mode.trim() : "time_trial";
       const elapsedSeconds = Math.floor(Number(msg.elapsedSeconds) || 0);
       const score = Math.max(0, Math.floor(Number(msg.score) || 0));
+      if (score > 0 && MODE_FLAGS.has(modeId)) {
+        profileStore.recordHighScore(session.uuid, session.name, modeId, score);
+      }
       const modeCfg = MODE_FLAGS.get(modeId) || { xp: DEFAULT_XP_CFG };
       const minSecs = modeCfg.xp?.minSeconds ?? 60;
       const nowMs = Date.now();
