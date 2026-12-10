@@ -668,8 +668,14 @@ function finishMatch(match, winnerName, standings, winnerTime = 0) {
   const finishTime = winnerTime || (match.startedAt > 0 ? Math.max(0, Date.now() - match.startedAt) : 0);
   const modeCfg = MODE_FLAGS.get(match.mode) || { xp: DEFAULT_XP_CFG };
 
+  const allUnderTwoMin = match.mode === "time_trial"
+    && match.results.size > 0
+    && Array.from(match.results.values()).every((r) => (r.time || 0) < 120_000);
+
   let rankedOutcome = null;
-  if (rankedService.isRankedMatch(match)) {
+  if (allUnderTwoMin) {
+    console.log(`[ranked] match ${match.id} (${match.mode}) cancelled for Elo/placements: all players under 2m`);
+  } else if (rankedService.isRankedMatch(match)) {
     try {
       rankedOutcome = rankedService.processMatchFinish(match);
     } catch (err) {
