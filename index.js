@@ -878,11 +878,17 @@ const httpServer = createServer((req, res) => {
     const recentMatches = [];
     for (const m of rankedModes) {
       const rp = rankedService.getPlayerProfileByIdentifier(profile.uuid, { mode: m, historyLimit: 10 });
-      if (rp && rp.rating) {
-        rankedByMode[m] = rp.rating;
-        if (Array.isArray(rp.history)) {
-          for (const h of rp.history) {
-            recentMatches.push({ ...h, mode: m });
+      if (rp) {
+        const { history, uuid: _u, name: _n, ...summary } = rp;
+        rankedByMode[m] = summary;
+        if (Array.isArray(history)) {
+          for (const h of history) {
+            recentMatches.push({
+              ...h,
+              mode: m,
+              delta: h.eloDelta,
+              ratingAfter: h.eloAfter,
+            });
           }
         }
       } else {
