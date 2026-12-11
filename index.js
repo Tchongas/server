@@ -463,6 +463,20 @@ async function verifyMojangSession(username, serverId) {
   }
 }
 
+function computeEstimatedWaitSeconds(mode) {
+  const typicalSec = mode === "only_strongholds" ? 480
+    : (mode === "craft_random_item" ? 900 : 420);
+  const now = Date.now();
+  let best = Infinity;
+  for (const m of matchesById.values()) {
+    if (!m || m.finished || m.mode !== mode) continue;
+    const elapsedSec = m.startedAt > 0 ? Math.max(0, Math.floor((now - m.startedAt) / 1000)) : 0;
+    const rem = Math.max(15, typicalSec - elapsedSec);
+    if (rem < best) best = rem;
+  }
+  return Number.isFinite(best) ? best : -1;
+}
+
 function broadcastRoom(room) {
   const payload = {
     type: "room_state",
@@ -471,6 +485,7 @@ function broadcastRoom(room) {
     owner: room.owner,
     publicLobby: Boolean(room.publicLobby),
     countdownEndsAt: room.countdownEndsAt || 0,
+    estimatedWaitSeconds: room.publicLobby ? computeEstimatedWaitSeconds(room.mode) : -1,
     players: room.players.map((p) => {
       const modeRanked = rankedService.getPlayerSummary(p.session.uuid, p.session.name, room.mode);
       return {
