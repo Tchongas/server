@@ -96,8 +96,16 @@ function loadModeFlags() {
     ["only_strongholds", {
       lastStanding: false,
       scoreMode: true,
+      sharedPresence: false,
       seedTypes: {},
       xp: { ...DEFAULT_XP_CFG, scaling: "SCORE", base: 10, perUnit: 15, unitStep: 1, winBonus: 20 },
+    }],
+    ["speed_crafters", {
+      lastStanding: false,
+      scoreMode: true,
+      sharedPresence: true,
+      seedTypes: {},
+      xp: { ...DEFAULT_XP_CFG, scaling: "SCORE", base: 10, perUnit: 10, unitStep: 1, winBonus: 20 },
     }],
   ]);
   const candidates = [
@@ -124,7 +132,8 @@ function loadModeFlags() {
             ? Math.floor(Number(m.startCountdownSeconds))
             : null;
           const singleplayerOnly = Boolean(m.singleplayerOnly);
-          flags.set(id, { lastStanding, scoreMode, seedTypes, xp, startCountdownSeconds, singleplayerOnly });
+          const sharedPresence = Boolean(m.sharedPresence);
+          flags.set(id, { lastStanding, scoreMode, sharedPresence, seedTypes, xp, startCountdownSeconds, singleplayerOnly });
         }
         console.log(`[modes] loaded ${flags.size} mode definitions from ${filePath}`);
       }
@@ -549,6 +558,7 @@ function startMatch(mode, playerSessions, roomCode = null, seedChanged = false) 
     seedChanged: Boolean(seedChanged),
     lastStanding: modeFlags.lastStanding,
     scoreMode: modeFlags.scoreMode,
+    sharedPresence: Boolean(modeFlags.sharedPresence),
     overworldSeed,
     netherSeed,
     endSeed,
@@ -1007,16 +1017,6 @@ wss.on("connection", (ws, req) => {
         if (activeMatch) activeMatch.lastActivityAt = now;
       }
     }
-    if (now - rateWindowStart >= RATE_LIMIT_WINDOW_MS) {
-      rateWindowStart = now;
-      rateCount = 0;
-    }
-    rateCount++;
-    if (rateCount > RATE_LIMIT_MAX_MSGS) {
-      sendError(ws, "rate_limited", "Too many messages.");
-      return;
-    }
-
     let msg;
     try {
       msg = JSON.parse(raw.toString("utf8"));
@@ -1027,6 +1027,20 @@ wss.on("connection", (ws, req) => {
 
     const type = msg?.type;
     if (typeof type !== "string") return;
+
+    // Dedicated lightweight throttle for 20Hz player_pose in sharedPresence matches
+    // so normal command rate limiting (30 msgs/window) doesn't block movement updates.
+    if (type !== "player_pose") {
+      if (now - rateWindowStart >= RATE_LIMIT_WINDOW_MS) {
+        rateWindowStart = now;
+        rateCount = 0;
+      }
+      rateCount++;
+      if (rateCount > RATE_LIMIT_MAX_MSGS) {
+        sendError(ws, "rate_limited", "Too many messages.");
+        return;
+      }
+    }
 
     // --- Ping ---
     if (type === "ping") {
@@ -1415,6 +1429,44 @@ wss.on("connection", (ws, req) => {
           });
         }
         console.log(`[match] ${match.id} all players loaded — starting ${countdownSeconds}s countdown`);
+      }
+      return;
+    }
+
+    if (type === "player_pose") {
+      const match = matchesById.get(msg.matchId);
+      if (!match || !match.sharedPresence || !isStillInMatch(match, session) || match.finished) return;
+      if (session.lastPoseAt && now - session.lastPoseAt < 35) return;
+      session.lastPoseAt = now;
+
+      const x = Number(msg.x);
+      const y = Number(msg.y);
+      const z = Number(msg.z);
+      const yaw = Number(msg.yaw);
+      const pitch = Number(msg.pitch);
+      const headYaw = Number.isFinite(Number(msg.headYaw)) ? Number(msg.headYaw) : yaw;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)
+          || !Number.isFinite(yaw) || !Number.isFinite(pitch) || !Number.isFinite(headYaw)) {
+        return;
+      }
+      const sneaking = Boolean(msg.sneaking);
+      const swinging = Boolean(msg.swinging);
+      const heldItem = typeof msg.heldItem === "string"
+        ? msg.heldItem.replace(/[\r\n\u0000-\u001F\u007F]/g, "").slice(0, 64)
+        : "";
+
+      const payload = {
+        type: "player_pose",
+        matchId: match.id,
+        playerId: session.uuid,
+        playerName: session.name,
+        x, y, z, yaw, pitch, headYaw,
+        sneaking, swinging, heldItem,
+      };
+      for (const s of match.players) {
+        if (s !== session && isStillInMatch(match, s)) {
+          send(s.ws, payload);
+        }
       }
       return;
     }
